@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Secure login prompt builder</title>
+<meta name="claude:search" content="A prompt engineering exercise page about secure login code. Pick requirements, reveal the assembled prompt, and view a sample Python validate_login function using bcrypt and rate limiting.">
+<style>
+:root{color-scheme:light;--bg:#eef2f4;--card:#fff;--ink:#14262e;--mute:#526770;--line:#c5d2d8;--acc:#0b6e69;--on:#fff;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#0f1d23;--card:#172a32;--ink:#e4eef1;--mute:#9db3bb;--line:#31474f;--acc:#5cc9bd;--on:#08211f}}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#0f1d23;--card:#172a32;--ink:#e4eef1;--mute:#9db3bb;--line:#31474f;--acc:#5cc9bd;--on:#08211f}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,sans-serif}
+main{max-width:760px;margin:auto;padding:32px 18px}
+h1{font-size:2rem;line-height:1.15;margin:0 0 8px}
+h2{font-size:1.2rem;margin:32px 0 8px}
+p{color:var(--mute);margin:0 0 12px}
+label{display:flex;gap:10px;padding:5px 0}
+input[type=checkbox]{accent-color:var(--acc)}
+.nums{display:flex;flex-wrap:wrap;gap:12px;margin-top:12px}
+.nums label{flex-direction:column;gap:2px;flex:1 1 140px}
+.nums input{font:inherit;padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink);width:100%}
+button{font:inherit;font-weight:600;padding:10px 16px;border-radius:6px;border:2px solid var(--acc);background:var(--acc);color:var(--on);cursor:pointer;margin:0 8px 8px 0}
+button.alt{background:transparent;color:var(--acc)}
+:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+pre{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:16px;overflow-x:auto;font:13px/1.55 ui-monospace,Consolas,monospace}
+#prompt{white-space:pre-wrap}
+[hidden]{display:none}
+</style>
+</head>
+<body>
+<main>
+<h1>Secure login prompt builder</h1>
+<p>Choose the requirements, then reveal the prompt they produce.</p>
+
+<h2>Requirements</h2>
+<div id="reqs"></div>
+<div class="nums">
+<label>bcrypt cost factor<input id="rounds" type="number" min="10" max="15" value="12"></label>
+<label>Attempts allowed<input id="max" type="number" min="1" max="20" value="5"></label>
+<label>Window in minutes<input id="mins" type="number" min="1" max="120" value="15"></label>
+</div>
+<p id="score" aria-live="polite" style="margin-top:12px"></p>
+
+<h2>Prompt</h2>
+<button id="showP" aria-expanded="false">Reveal prompt</button><button id="copyP" class="alt" hidden>Copy prompt</button>
+<pre id="prompt" hidden></pre>
+
+<h2>Sample output</h2>
+<p id="note">A reference answer to the full prompt, using your numbers.</p>
+<button id="showO" aria-expanded="false">Show output</button><button id="copyO" class="alt" hidden>Copy code</button>
+<pre id="output" hidden></pre>
+</main>
+
+<script type="text/plain" id="code">"""Secure login validation with bcrypt and rate limiting."""
+import logging
+import re
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Optional
+
+import bcrypt
+
+logger = logging.getLogger(__name__)
+
+EMAIL_RE = re.compile(
+    r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+"
+)
+ROUNDS = __ROUNDS__
+MAX_ATTEMPTS = __MAX__
+WINDOW_SECONDS = __MINS__ * 60
+INVALID = "Invalid email or password."
+# Checked for unknown emails so response time does not reveal them.
+DUMMY_HASH = bcrypt.hashpw(b"dummy-password", bcrypt.gensalt(ROUNDS))
+
+# In-memory only: use a shared store such as Redis in production.
+_attempts: dict[str, list[float]] = {}
+_lock = threading.Lock()
+
+
+@dataclass(frozen=True)
+class LoginResult:
+    """Outcome of a login attempt."""
+
+    success: bool
+    message: str
+
+
+def hash_password(password: str) -> bytes:
+    """Hash a new password for storage (use at registration)."""
+    return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt(ROUNDS))
+
+
+def _register_attempt(key: str) -> bool:
+    """Record an attempt; return False if the limit is reached."""
+    now = time.monotonic()
+    with _lock:
+        recent = [
+            t for t in _attempts.get(key, []) if now - t < WINDOW_SECONDS
+        ]
+        allowed = len(recent) < MAX_ATTEMPTS
+        if allowed:
+            recent.append(now)
+        _attempts[key] = recent
+    return allowed
+
+
+def validate_login(
+    email: str,
+    password: str,
+    get_password_hash: Callable[[str], Optional[bytes]],
+) -> LoginResult:
+    """Validate login credentials.
+
+    Args:
+        email (str): Email address entered by the user.
+        password (str): Plaintext password entered by the user.
+        get_password_hash (Callable[[str], Optional[bytes]]): Returns
+            the stored bcrypt hash for an email, or None if unknown.
+
+    Returns:
+        LoginResult: Success flag and a message safe to show the user.
+    """
+    if not isinstance(email, str) or not isinstance(password, str):
+        return LoginResult(False, "Email and password must be text.")
+    email = email.strip().lower()
+    if not email or not password:
+        return LoginResult(False, "Email and password are required.")
+    if len(email) > 254 or not EMAIL_RE.fullmatch(email):
+        return LoginResult(False, "Enter a valid email address.")
+    try:
+        secret = password.encode("utf-8")
+    except UnicodeEncodeError:
+        return LoginResult(False, "Password has invalid characters.")
+    if len(secret) > 72:  # bcrypt's input limit
+        return LoginResult(False, "Password must be at most 72 bytes.")
+    if not _register_attempt(email):
+        return LoginResult(False, "Too many attempts. Try again later.")
+
+    try:
+        stored = get_password_hash(email)
+        matches = bcrypt.checkpw(secret, stored or DUMMY_HASH)
+    except Exception:
+        logger.exception("Login check failed")
+        return LoginResult(False, "Login is unavailable. Try again later.")
+
+    if stored is None or not matches:
+        return LoginResult(False, INVALID)
+    with _lock:
+        _attempts.pop(email, None)
+    return LoginResult(True, "Login successful.")
+</script>
+
+<script>
+const R=[
+["Email format check","Check types, empty values and length, then validate the email format with a regex (full match)."],
+["bcrypt verification","Verify the password with bcrypt.checkpw against the stored hash (cost factor {r}). Never re-hash and compare, store or log plaintext. Provide a hash_password helper for registration."],
+["72-byte limit","Reject passwords longer than 72 bytes in UTF-8, bcrypt’s input limit."],
+["Rate limiting","Allow {m} attempts per email per {w} minutes, counted before the password check, thread-safe, and reset on success. Note that production needs a shared store such as Redis."],
+["No account enumeration","Return the same message for unknown email and wrong password, and run a dummy bcrypt check for unknown emails to even out timing."],
+["Exception handling","Use try/except around hash lookup and verification; log the failure and return a generic message."],
+["Style and docs","Follow PEP 8, use type hints, and write a docstring covering parameters and return values."]];
+const $=id=>document.getElementById(id);
+R.forEach((r,i)=>{const l=document.createElement('label');l.innerHTML=`<input type="checkbox" checked data-i="${i}">`;l.append(r[0]);$('reqs').append(l)});
+function num(id){const e=$(id);return Math.min(+e.max,Math.max(+e.min,Math.round(+e.value)||+e.defaultValue))}
+function update(){
+const r=num('rounds'),m=num('max'),w=num('mins');
+const on=[...document.querySelectorAll('[data-i]')].filter(c=>c.checked).map(c=>R[c.dataset.i][1]);
+$('prompt').textContent=`Act as a security-focused Python developer. Write a function named validate_login for authenticating users.
+
+Inputs: email, password, and get_password_hash, a callable that returns the stored bcrypt hash for an email or None.
+Output: a result object with a success flag and a user-safe message.
+
+Requirements:
+${on.map((t,i)=>`${i+1}. ${t.replace('{r}',r).replace('{m}',m).replace('{w}',w)}`).join('\n')}
+
+Edge cases: missing or non-text input, malformed email, unknown user, corrupt stored hash, lookup failure.
+
+Return one complete, runnable module with imports, followed by a short list of security limitations.`;
+$('output').textContent=$('code').textContent.replace('__ROUNDS__',r).replace('__MAX__',m).replace('__MINS__',w);
+const miss=R.length-on.length;
+$('score').textContent='Estimated rubric band: '+(miss==0?'Excellent (90–100%)':miss<=2?'Good (70–89%)':miss<=4?'Satisfactory (50–69%)':'Needs improvement (0–49%)');
+$('note').textContent=miss?'This reference answer covers all requirements, including the ones you unticked.':'A reference answer to the full prompt, using your numbers.';
+}
+document.addEventListener('input',update);update();
+function toggle(btn,box,copy,show,hide,copyText){
+$(btn).onclick=()=>{const open=$(box).hidden;$(box).hidden=!open;$(copy).hidden=!open;$(btn).textContent=open?hide:show;$(btn).setAttribute('aria-expanded',open)};
+$(copy).onclick=async()=>{try{await navigator.clipboard.writeText($(box).textContent);$(copy).textContent='Copied'}catch(e){getSelection().selectAllChildren($(box));$(copy).textContent='Selected, now copy'}setTimeout(()=>$(copy).textContent=copyText,2000)};
+}
+toggle('showP','prompt','copyP','Reveal prompt','Hide prompt','Copy prompt');
+toggle('showO','output','copyO','Show output','Hide output','Copy code');
+</script>
+</body>
+</html>
