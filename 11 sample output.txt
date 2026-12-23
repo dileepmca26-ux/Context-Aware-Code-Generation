@@ -1,0 +1,99 @@
+"""Secure login validation with bcrypt and rate limiting."""
+import logging
+import re
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Optional
+
+import bcrypt
+
+logger = logging.getLogger(__name__)
+
+EMAIL_RE = re.compile(
+    r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+"
+)
+ROUNDS = 10
+MAX_ATTEMPTS = 5
+WINDOW_SECONDS = 15 * 60
+INVALID = "Invalid email or password."
+# Checked for unknown emails so response time does not reveal them.
+DUMMY_HASH = bcrypt.hashpw(b"dummy-password", bcrypt.gensalt(ROUNDS))
+
+# In-memory only: use a shared store such as Redis in production.
+_attempts: dict[str, list[float]] = {}
+_lock = threading.Lock()
+
+
+@dataclass(frozen=True)
+class LoginResult:
+    """Outcome of a login attempt."""
+
+    success: bool
+    message: str
+
+
+def hash_password(password: str) -> bytes:
+    """Hash a new password for storage (use at registration)."""
+    return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt(ROUNDS))
+
+
+def _register_attempt(key: str) -> bool:
+    """Record an attempt; return False if the limit is reached."""
+    now = time.monotonic()
+    with _lock:
+        recent = [
+            t for t in _attempts.get(key, []) if now - t < WINDOW_SECONDS
+        ]
+        allowed = len(recent) < MAX_ATTEMPTS
+        if allowed:
+            recent.append(now)
+        _attempts[key] = recent
+    return allowed
+
+
+def validate_login(
+    email: str,
+    password: str,
+    get_password_hash: Callable[[str], Optional[bytes]],
+) -> LoginResult:
+    """Validate login credentials.
+
+    Args:
+        email (str): Email address entered by the user.
+        password (str): Plaintext password entered by the user.
+        get_password_hash (Callable[[str], Optional[bytes]]): Returns
+            the stored bcrypt hash for an email, or None if unknown.
+
+    Returns:
+        LoginResult: Success flag and a message safe to show the user.
+    """
+    if not isinstance(email, str) or not isinstance(password, str):
+        return LoginResult(False, "Email and password must be text.")
+    email = email.strip().lower()
+    if not email or not password:
+        return LoginResult(False, "Email and password are required.")
+    if len(email) > 254 or not EMAIL_RE.fullmatch(email):
+        return LoginResult(False, "Enter a valid email address.")
+    try:
+        secret = password.encode("utf-8")
+    except UnicodeEncodeError:
+        return LoginResult(False, "Password has invalid characters.")
+    if len(secret) > 72:  # bcrypt's input limit
+        return LoginResult(False, "Password must be at most 72 bytes.")
+    if not _register_attempt(email):
+        return LoginResult(False, "Too many attempts. Try again later.")
+
+    try:
+        stored = get_password_hash(email)
+        matches = bcrypt.checkpw(secret, stored or DUMMY_HASH)
+    except Exception:
+        logger.exception("Login check failed")
+        return LoginResult(False, "Login is unavailable. Try again later.")
+
+    if stored is None or not matches:
+        return LoginResult(False, INVALID)
+    with _lock:
+        _attempts.pop(email, None)
+    return LoginResult(True, "Login successful.")
