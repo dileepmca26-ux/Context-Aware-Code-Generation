@@ -1,0 +1,17 @@
+Act as a security-focused Python developer. Write a function named validate_login for authenticating users.
+
+Inputs: email, password, and get_password_hash, a callable that returns the stored bcrypt hash for an email or None.
+Output: a result object with a success flag and a user-safe message.
+
+Requirements:
+1. Check types, empty values and length, then validate the email format with a regex (full match).
+2. Verify the password with bcrypt.checkpw against the stored hash (cost factor 12). Never re-hash and compare, store or log plaintext. Provide a hash_password helper for registration.
+3. Reject passwords longer than 72 bytes in UTF-8, bcrypt’s input limit.
+4. Allow 5 attempts per email per 15 minutes, counted before the password check, thread-safe, and reset on success. Note that production needs a shared store such as Redis.
+5. Return the same message for unknown email and wrong password, and run a dummy bcrypt check for unknown emails to even out timing.
+6. Use try/except around hash lookup and verification; log the failure and return a generic message.
+7. Follow PEP 8, use type hints, and write a docstring covering parameters and return values.
+
+Edge cases: missing or non-text input, malformed email, unknown user, corrupt stored hash, lookup failure.
+
+Return one complete, runnable module with imports, followed by a short list of security limitations.
